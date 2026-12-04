@@ -1,870 +1,760 @@
 import re
+import tkinter as tk
+from tkinter import font
+
+# ============ ЛЕКСЕР ============
+KEYWORDS = {'int', 'float', 'double', 'char', 'bool', 'void', 'auto', 'long', 'short',
+            'unsigned', 'signed', 'if', 'else', 'while', 'for', 'return', 'break',
+            'continue', 'true', 'false', 'nullptr', 'using', 'namespace', 'std'}
+
+TOKEN_SPEC = [
+    ('COMMENT', r'//[^\n]*|/\*.*?\*/'),
+    ('SKIP', r'[ \t\r]+'),
+    ('NEWLINE', r'\n'),
+    ('CONSTANT', r'\d+\.\d*|\.\d+|\d+|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\''),
+    ('IDENT', r'[A-Za-z_]\w*'),
+    ('OP', r'\+\+|--|<<|>>|<=|>=|==|!=|\+=|-=|\*=|/=|&&|\|\||[+\-*/%=<>!]'),
+    ('DELIM', r'[(){};,]'),
+]
+
 
 def lexical_analysis(code):
-    # определение шаблонов токенов
-    patterns = {
-        'KEYWORD': r'\b(alignas|alignof|and|and_eq|asm|auto|bitand|bitor|bool|break|case|catch|char|char8_t|'
-                   r'char16_t|char32_t|class|compl|concept|const|consteval|constexpr|constinit|const_cast|'
-                   r'continue|co_await|co_return|co_yield|decltype|default|delete|do|double|dynamic_cast|else|'
-                   r'enum|explicit|export|extern|false|float|for|friend|goto|if|inline|int|long|mutable|namespace|'
-                   r'new|noexcept|not|not_eq|nullptr|operator|or|or_eq|private|protected|public|register|'
-                   r'reinterpret_cast|requires|return|short|signed|sizeof|static|static_assert|static_cast|struct|'
-                   r'switch|template|this|thread_local|throw|true|try|typedef|typeid|typename|union|unsigned|using|'
-                   r'virtual|void|volatile|wchar_t|while|xor|xor_eq)\b',  # зарезервированные слова
-        'IDENTIFIER': r'\b[A-Za-z_][A-Za-z0-9_]*\b',  # имена переменных, функций и др.
-        'CONSTANT': r'\b(0[xX][0-9a-fA-F]+|\d+[uUlLfF]?|\d+\.\d*[fF]?|\.\d+[fF]?)\b|"(?:\\.|[^"\\])*"|'
-                    r'\'(\\.|[^\'\\])\'',  # константы, фиксированные значения
-        'OPERATOR': r'(\+\+|\-\-|<<|>>|<=|>=|==|!=|\+\=|\-\=|\*\=|\/\=|\&\&|\|\||[+\-*/%=<>!&|^~])',  # символы операций
-        'DELIMITER': r'[(){}\[\];,]'  # разделители
-    }
-    # токенизация строки
     tokens = []
-    line_cnt = 1
-    while code:
-        match = None
-        # игнорирование пробелов, переводов строк
-        if code[0] in ' \t\n\r':
-            if code[0] == '\n':
-                line_cnt += 1
-            code = code[1:]
-            continue
-        # игнорирование комментариев
-        if code.startswith('//'):
-            code = code[code.find('\n'):]
-            continue
-        if code.startswith('/*'):
-            end_pos = code.find('*/')
-            if end_pos == -1:
-                break
-            line_cnt += code[:end_pos].count('\n')
-            code = code[end_pos + 2:]
-            continue
-        # поиск паттернов
-        for token_type, pattern in patterns.items():
-            match = re.match(pattern, code)
-            if match:
-                tokens.append((token_type, match.group(0), line_cnt))
-                code = code[len(match.group(0)):]
-                break
-        if not match:
-            raise SyntaxError(f"Неверный символ: {code[0]}")
+    line = 1
+    regex = '|'.join(f'(?P<{name}>{pat})' for name, pat in TOKEN_SPEC)
+    for match in re.finditer(regex, code, re.DOTALL):
+        kind = match.lastgroup
+        value = match.group()
+        if kind == 'NEWLINE':
+            line += 1
+        elif kind in ('SKIP', 'COMMENT'):
+            line += value.count('\n')
+        elif kind == 'IDENT':
+            ttype = 'KEYWORD' if value in KEYWORDS else 'IDENTIFIER'
+            tokens.append((ttype, value, line))
+        elif kind == 'OP':
+            tokens.append(('OPERATOR', value, line))
+        elif kind == 'DELIM':
+            tokens.append(('DELIMITER', value, line))
+        elif kind == 'CONSTANT':
+            tokens.append(('CONSTANT', value, line))
     return tokens
 
-def current_token(tokens, pos):
-    if pos < len(tokens):
-        return tokens[pos]
-    return None
 
-def eat(tokens, pos, expected_type=None, expected_value=None):
-    token = current_token(tokens, pos)
-    if not token:
-        raise SyntaxError("Неожиданный конец ввода")
-    if expected_type and token[0] != expected_type:
-        raise SyntaxError(f"Ожидалось {expected_type}, получено {token[0]} в строке {token[2]}")
-    if expected_value and token[1] != expected_value:
-        raise SyntaxError(f"Ожидалось {expected_value}, получено {token[1]} в строке {token[2]}")
-    return pos + 1, token
+# ============ ПАРСЕР ============
+class Parser:
+    TYPES = {'int', 'float', 'double', 'char', 'bool', 'void', 'auto',
+             'long', 'short', 'unsigned', 'signed'}
 
-# ---------------функции парсинга выражений---------------
-def parse_primary(tokens, pos):
-    token = current_token(tokens, pos)
-    if token[0] == 'IDENTIFIER':
-        name = token[1]
-        pos, _ = eat(tokens, pos, 'IDENTIFIER')
-        # Проверка на вызов функции
-        next_token = current_token(tokens, pos)
-        if next_token and next_token[1] == '(':
-            pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-            args = []
-            while current_token(tokens, pos) and current_token(tokens, pos)[1] != ')':
-                pos, arg = parse_assignment_or_expression(tokens, pos)
-                args.append(arg)
-                if current_token(tokens, pos) and current_token(tokens, pos)[1] == ',':
-                    pos, _ = eat(tokens, pos, 'DELIMITER', ',')
-            pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-            return pos, {"type": "FunctionCall", "name": name, "arguments": args}
-        return pos, {"type": "Identifier", "name": name}
-    elif token[0] == 'CONSTANT':
-        value = token[1]
-        pos, _ = eat(tokens, pos, 'CONSTANT')
-        return pos, {"type": "Constant", "value": value}
-    elif token[0] == 'DELIMITER' and token[1] == '(':
-        pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-        pos, expr = parse_assignment_or_expression(tokens, pos)
-        pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-        return pos, expr
-    raise SyntaxError(f"Неожиданный токен: {token}")
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.pos = 0
 
-def parse_unary(tokens, pos):
-    token = current_token(tokens, pos)
-    if token and token[1] in ['+', '-', '!', '~', '++', '--']:
-        pos, op = eat(tokens, pos, 'OPERATOR')
-        op = op[1]
-        pos, operand = parse_unary(tokens, pos)
-        return pos, {"type": "UnaryOperation", "operator": op, "operand": operand}
-    return parse_primary(tokens, pos)
+    def peek(self, offset=0):
+        idx = self.pos + offset
+        return self.tokens[idx] if idx < len(self.tokens) else None
 
-def parse_multiplicative(tokens, pos):
-    pos, left = parse_unary(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] in ['*', '/', '%']:
-            pos, op = eat(tokens, pos, 'OPERATOR')
-            op = op[1]
-            pos, right = parse_unary(tokens, pos)
-            left = {"type": "BinaryOperation", "operator": op, "left": left, "right": right}
+    def eat(self, ttype=None, value=None):
+        tok = self.peek()
+        if not tok:
+            raise SyntaxError("Неожиданный конец ввода")
+        if ttype and tok[0] != ttype:
+            raise SyntaxError(f"Ожидалось {ttype}, получено {tok[0]} в строке {tok[2]}")
+        if value and tok[1] != value:
+            raise SyntaxError(f"Ожидалось {value}, получено {tok[1]} в строке {tok[2]}")
+        self.pos += 1
+        return tok
+
+    def match(self, *values):
+        tok = self.peek()
+        return tok and tok[1] in values
+
+    # ---- ВЫРАЖЕНИЯ ----
+    def parse_binary(self, next_level, ops, node_type='BinaryOperation'):
+        left = next_level()
+        while self.peek() and self.peek()[1] in ops:
+            op = self.eat()[1]
+            right = next_level()
+            if node_type == 'BinaryOperation':
+                left = {"type": node_type, "operator": op, "left": left, "right": right}
+            else:
+                left = {"type": node_type, "left": left, "right": right}
+        return left
+
+    def parse_expression(self):
+        left = self.parse_logical_or()
+        if self.peek() and self.peek()[1] in ('=', '+=', '-=', '*=', '/='):
+            op = self.eat()[1]
+            right = self.parse_expression()
+            return {"type": "AssignmentExpression", "operator": op, "left": left, "right": right}
+        return left
+
+    def parse_logical_or(self):
+        return self.parse_binary(self.parse_logical_and, ['||'], 'LogicalOr')
+
+    def parse_logical_and(self):
+        return self.parse_binary(self.parse_equality, ['&&'], 'LogicalAnd')
+
+    def parse_equality(self):
+        return self.parse_binary(self.parse_relational, ['==', '!='])
+
+    def parse_relational(self):
+        return self.parse_binary(self.parse_additive, ['<', '>', '<=', '>='])
+
+    def parse_additive(self):
+        return self.parse_binary(self.parse_multiplicative, ['+', '-'])
+
+    def parse_multiplicative(self):
+        return self.parse_binary(self.parse_unary, ['*', '/', '%'])
+
+    def parse_unary(self):
+        if self.peek() and self.peek()[1] in ('+', '-', '!', '~', '++', '--'):
+            op = self.eat()[1]
+            return {"type": "UnaryOperation", "operator": op, "operand": self.parse_unary()}
+        return self.parse_primary()
+
+    def parse_primary(self):
+        tok = self.peek()
+        if tok[0] == 'IDENTIFIER':
+            name = self.eat()[1]
+            if self.match('('):
+                return self.parse_call(name)
+            return {"type": "Identifier", "name": name}
+        if tok[0] == 'CONSTANT' or (tok[0] == 'KEYWORD' and tok[1] in ('true', 'false', 'nullptr', 'endl')):
+            return {"type": "Constant", "value": self.eat()[1]}
+        if self.match('('):
+            self.eat(value='(')
+            expr = self.parse_expression()
+            self.eat(value=')')
+            return expr
+        raise SyntaxError(f"Неожиданный токен: {tok}")
+
+    def parse_call(self, name):
+        self.eat(value='(')
+        args = []
+        while not self.match(')'):
+            args.append(self.parse_expression())
+            if self.match(','):
+                self.eat(value=',')
+        self.eat(value=')')
+        return {"type": "FunctionCall", "name": name, "arguments": args}
+
+    # ---- ИНСТРУКЦИИ ----
+    def parse_statement(self):
+        tok = self.peek()
+        if not tok:
+            return None
+
+        # Игнорируем using namespace std;
+        if tok[0] == 'KEYWORD' and tok[1] == 'using':
+            self.eat(value='using')
+            self.eat(value='namespace')
+            self.eat(value='std')
+            self.eat(value=';')
+            return {"type": "EmptyStatement"}
+
+        # Обработка cout << ...
+        if tok[0] == 'IDENTIFIER' and tok[1] == 'cout':
+            return self.parse_cout()
+
+        # Обработка cin >> ...
+        if tok[0] == 'IDENTIFIER' and tok[1] == 'cin':
+            return self.parse_cin()
+
+        # Определение функции: TYPE IDENTIFIER (
+        if (tok[0] == 'KEYWORD' and tok[1] in self.TYPES and
+                self.peek(1) and self.peek(1)[0] == 'IDENTIFIER' and
+                self.peek(2) and self.peek(2)[1] == '('):
+            return self.parse_function()
+
+        if tok[0] == 'KEYWORD':
+            if tok[1] in self.TYPES:
+                return self.parse_declaration()
+            if tok[1] == 'if':      return self.parse_if()
+            if tok[1] == 'while':   return self.parse_while()
+            if tok[1] == 'for':     return self.parse_for()
+            if tok[1] == 'return':  return self.parse_return()
+            if tok[1] == 'break':
+                self.eat()
+                self.eat(value=';')
+                return {"type": "BreakStatement"}
+            if tok[1] == 'continue':
+                self.eat()
+                self.eat(value=';')
+                return {"type": "ContinueStatement"}
+
+        if tok[1] == '{':
+            return self.parse_block()
+        if tok[1] == ';':
+            self.eat(value=';')
+            return {"type": "EmptyStatement"}
+
+        expr = self.parse_expression()
+        self.eat(value=';')
+        return {"type": "ExpressionStatement", "expression": expr}
+
+    def parse_cout(self):
+        self.eat(ttype='IDENTIFIER', value='cout')
+        expressions = []
+        while self.match('<<'):
+            self.eat(value='<<')
+            expressions.append(self.parse_expression())
+        self.eat(value=';')
+        return {"type": "CoutStatement", "expressions": expressions}
+
+    def parse_cin(self):
+        self.eat(ttype='IDENTIFIER', value='cin')
+        variables = []
+        while self.match('>>'):
+            self.eat(value='>>')
+            variables.append(self.eat(ttype='IDENTIFIER')[1])
+        self.eat(value=';')
+        return {"type": "CinStatement", "variables": variables}
+
+    def parse_block(self):
+        self.eat(value='{')
+        body = []
+        while not self.match('}'):
+            stmt = self.parse_statement()
+            if stmt:
+                body.append(stmt)
+        self.eat(value='}')
+        return {"type": "BlockStatement", "body": body}
+
+    def parse_declaration(self):
+        var_type = self.eat('KEYWORD')[1]
+        declarations = []
+        while True:
+            name = self.eat('IDENTIFIER')[1]
+            init = None
+            if self.match('='):
+                self.eat(value='=')
+                init = self.parse_expression()
+            declarations.append({"name": name, "init": init})
+            if self.match(','):
+                self.eat(value=',')
+            else:
+                break
+        self.eat(value=';')
+        return {"type": "VariableDeclaration", "var_type": var_type, "declarations": declarations}
+
+    def parse_if(self):
+        self.eat(value='if')
+        self.eat(value='(')
+        cond = self.parse_expression()
+        self.eat(value=')')
+        then = self.parse_statement()
+        alt = None
+        if self.match('else'):
+            self.eat(value='else')
+            alt = self.parse_statement()
+        return {"type": "IfStatement", "condition": cond, "consequent": then, "alternate": alt}
+
+    def parse_while(self):
+        self.eat(value='while')
+        self.eat(value='(')
+        cond = self.parse_expression()
+        self.eat(value=')')
+        return {"type": "WhileStatement", "condition": cond, "body": self.parse_statement()}
+
+    def parse_for(self):
+        self.eat(value='for')
+        self.eat(value='(')
+        init = None
+        if not self.match(';'):
+            if self.peek()[0] == 'KEYWORD' and self.peek()[1] in self.TYPES:
+                init = self.parse_declaration()
+            else:
+                init = self.parse_expression()
+                self.eat(value=';')
         else:
-            break
-    return pos, left
+            self.eat(value=';')
+        cond = None if self.match(';') else self.parse_expression()
+        self.eat(value=';')
+        incr = None if self.match(')') else self.parse_expression()
+        self.eat(value=')')
+        return {"type": "ForStatement", "init": init, "condition": cond,
+                "increment": incr, "body": self.parse_statement()}
 
-def parse_additive(tokens, pos):
-    pos, left = parse_multiplicative(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] in ['+', '-']:
-            pos, op = eat(tokens, pos, 'OPERATOR')
-            op = op[1]
-            pos, right = parse_multiplicative(tokens, pos)
-            left = {"type": "BinaryOperation", "operator": op, "left": left, "right": right}
-        else:
-            break
-    return pos, left
+    def parse_return(self):
+        self.eat(value='return')
+        value = None if self.match(';') else self.parse_expression()
+        self.eat(value=';')
+        return {"type": "ReturnStatement", "value": value}
 
-def parse_relational(tokens, pos):
-    pos, left = parse_additive(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] in ['<', '>', '<=', '>=']:
-            pos, op = eat(tokens, pos, 'OPERATOR')
-            op = op[1]
-            pos, right = parse_additive(tokens, pos)
-            left = {"type": "BinaryOperation", "operator": op, "left": left, "right": right}
-        else:
-            break
-    return pos, left
+    def parse_function(self):
+        ret_type = self.eat('KEYWORD')[1]
+        name = self.eat('IDENTIFIER')[1]
+        self.eat(value='(')
+        params = []
+        while not self.match(')'):
+            ptype = self.eat('KEYWORD')[1]
+            pname = self.eat('IDENTIFIER')[1]
+            params.append({"type": ptype, "name": pname})
+            if self.match(','):
+                self.eat(value=',')
+        self.eat(value=')')
+        return {"type": "FunctionDefinition", "return_type": ret_type,
+                "name": name, "parameters": params, "body": self.parse_block()}
 
-def parse_equality(tokens, pos):
-    pos, left = parse_relational(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] in ['==', '!=']:
-            pos, op = eat(tokens, pos, 'OPERATOR')
-            op = op[1]
-            pos, right = parse_relational(tokens, pos)
-            left = {"type": "BinaryOperation", "operator": op, "left": left, "right": right}
-        else:
-            break
-    return pos, left
+    def parse_program(self):
+        body = []
+        while self.pos < len(self.tokens):
+            stmt = self.parse_statement()
+            if stmt:
+                body.append(stmt)
+        return {"type": "Program", "body": body}
 
-def parse_logical_and(tokens, pos):
-    pos, left = parse_equality(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] == '&&':
-            pos, _ = eat(tokens, pos, 'OPERATOR', '&&')
-            pos, right = parse_equality(tokens, pos)
-            left = {"type": "LogicalAnd", "left": left, "right": right}
-        else:
-            break
-    return pos, left
-
-def parse_logical_or(tokens, pos):
-    pos, left = parse_logical_and(tokens, pos)
-    while True:
-        token = current_token(tokens, pos)
-        if token and token[1] == '||':
-            pos, _ = eat(tokens, pos, 'OPERATOR', '||')
-            pos, right = parse_logical_and(tokens, pos)
-            left = {"type": "LogicalOr", "left": left, "right": right}
-        else:
-            break
-    return pos, left
-# ---------------конец функций парсинга выражений---------------
-
-def parse_assignment_or_expression(tokens, pos):
-    pos, left = parse_logical_or(tokens, pos)
-    token = current_token(tokens, pos)
-    if token and token[1] == '=':
-        pos, _ = eat(tokens, pos, 'OPERATOR', '=')
-        pos, right = parse_assignment_or_expression(tokens, pos)
-        return pos, {"type": "AssignmentExpression", "left": left, "right": right}
-    return pos, left
-
-def parse_block(tokens, pos):
-    pos, _ = eat(tokens, pos, 'DELIMITER', '{')
-    body = []
-    while current_token(tokens, pos) and current_token(tokens, pos)[1] != '}':
-        pos, statement = parse_statement(tokens, pos)
-        if statement:
-            body.append(statement)
-    pos, _ = eat(tokens, pos, 'DELIMITER', '}')
-    return pos, {"type": "BlockStatement", "body": body}
-
-def parse_declaration(tokens, pos):
-    pos, var_type = eat(tokens, pos, 'KEYWORD')
-    var_type = var_type[1]
-    declarations = []
-    while True:  # проходим несколько раз на случай множественного объявления
-        pos, var_name = eat(tokens, pos, 'IDENTIFIER')
-        var_name = var_name[1]
-        init_value = None
-        token = current_token(tokens, pos)
-        if token and token[1] == '=':
-            pos, _ = eat(tokens, pos, 'OPERATOR', '=')
-            pos, init_value = parse_assignment_or_expression(tokens, pos)
-        declarations.append({
-            "name": var_name,
-            "init": init_value
-        })
-        token = current_token(tokens, pos)
-        if token and token[1] == ',':
-            pos, _ = eat(tokens, pos, 'DELIMITER', ',')
-            continue
-        else:
-            break
-    pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-    return pos, {"type": "VariableDeclaration", "var_type": var_type, "declarations": declarations}
-
-def parse_function_call_statement(tokens, pos, func_name):
-    pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-    args = []
-    while current_token(tokens, pos) and current_token(tokens, pos)[1] != ')':
-        pos, arg = parse_assignment_or_expression(tokens, pos)
-        args.append(arg)
-        if current_token(tokens, pos) and current_token(tokens, pos)[1] == ',':
-            pos, _ = eat(tokens, pos, 'DELIMITER', ',')
-    pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-    pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-    return pos, {"type": "FunctionCall", "name": func_name, "arguments": args}
-
-def parse_assignment_or_function_call(tokens, pos):
-    pos, identifier = eat(tokens, pos, 'IDENTIFIER')
-    identifier_name = identifier[1]
-    token = current_token(tokens, pos)
-    if token and token[1] == '(':
-        # вызов функции
-        return parse_function_call_statement(tokens, pos, identifier_name)
-    elif token and token[1] == '=':
-        # присваивание
-        pos, _ = eat(tokens, pos, 'OPERATOR', '=')
-        pos, expr = parse_assignment_or_expression(tokens, pos)
-        pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-        return pos, {"type": "Assignment", "left": identifier_name, "right": expr}
-    else:
-        # выражение
-        pos, expr = parse_assignment_or_expression(tokens, pos)
-        pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-        return pos, {"type": "ExpressionStatement", "expression": expr}
-
-def parse_if_statement(tokens, pos):
-    pos, _ = eat(tokens, pos, 'KEYWORD', 'if')
-    pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-    pos, condition = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-    pos, consequent = parse_statement(tokens, pos)
-    alternate = None
-    token = current_token(tokens, pos)
-    if token and token[1] == 'else':
-        pos, _ = eat(tokens, pos, 'KEYWORD', 'else')
-        pos, alternate = parse_statement(tokens, pos)
-    return pos, {"type": "IfStatement", "condition": condition, "consequent": consequent, "alternate": alternate}
-
-def parse_while_statement(tokens, pos):
-    pos, _ = eat(tokens, pos, 'KEYWORD', 'while')
-    pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-    pos, condition = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-    pos, body = parse_statement(tokens, pos)
-    return pos, {"type": "WhileStatement", "condition": condition, "body": body}
-
-def parse_for_statement(tokens, pos):
-    pos, _ = eat(tokens, pos, 'KEYWORD', 'for')
-    pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-    # инициализация
-    init = None
-    token = current_token(tokens, pos)
-    if not (token and token[1] == ';'):
-        pos, init = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-    # условие
-    condition = None
-    token = current_token(tokens, pos)
-    if not (token and token[1] == ';'):
-        pos, condition = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-    # инкремент
-    increment = None
-    token = current_token(tokens, pos)
-    if not (token and token[1] == ')'):
-        pos, increment = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-    pos, body = parse_statement(tokens, pos)
-    return pos, {"type": "ForStatement", "init": init, "condition": condition, "increment": increment, "body": body}
-
-def parse_return_statement(tokens, pos):
-    pos, _ = eat(tokens, pos, 'KEYWORD', 'return')
-    value = None
-    token = current_token(tokens, pos)
-    if token and token[1] != ';':
-        pos, value = parse_assignment_or_expression(tokens, pos)
-    pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-    return pos, {"type": "ReturnStatement", "value": value}
-
-def parse_function_definition(tokens, pos):
-    pos, return_type = eat(tokens, pos, 'KEYWORD')
-    return_type = return_type[1]
-    pos, func_name = eat(tokens, pos, 'IDENTIFIER')
-    func_name = func_name[1]
-    pos, _ = eat(tokens, pos, 'DELIMITER', '(')
-    parameters = []
-    while current_token(tokens, pos) and current_token(tokens, pos)[1] != ')':
-        pos, param_type = eat(tokens, pos, 'KEYWORD')
-        pos, param_name = eat(tokens, pos, 'IDENTIFIER')
-        parameters.append({
-            "type": param_type[1],
-            "name": param_name[1]
-        })
-        if current_token(tokens, pos) and current_token(tokens, pos)[1] == ',':
-            pos, _ = eat(tokens, pos, 'DELIMITER', ',')
-    pos, _ = eat(tokens, pos, 'DELIMITER', ')')
-    pos, body = parse_block(tokens, pos)
-    return pos, {
-        "type": "FunctionDefinition",
-        "return_type": return_type,
-        "name": func_name,
-        "parameters": parameters,
-        "body": body
-    }
-
-def parse_statement(tokens, pos):
-    token = current_token(tokens, pos)
-    if not token:
-        return pos, None
-    # пробуем найти объявление функции заранее
-    saved_pos = pos
-    try:
-        next_token = current_token(tokens, saved_pos + 1) if saved_pos + 1 < len(tokens) else None
-        after_next_token = current_token(tokens, saved_pos + 2) if saved_pos + 2 < len(tokens) else None
-        if (token[0] == 'KEYWORD' and token[1] not in ['if', 'while', 'for', 'return', 'break', 'continue'] and
-                next_token and next_token[0] == 'IDENTIFIER' and
-                after_next_token and after_next_token[0] == 'DELIMITER' and after_next_token[1] == '('):
-            return parse_function_definition(tokens, pos)
-    except:
-        pos = saved_pos
-        token = current_token(tokens, pos)
-    if token[0] == 'KEYWORD':
-        if token[1] in ['int', 'float', 'double', 'char', 'bool', 'void', 'auto']:
-            return parse_declaration(tokens, pos)  # объявление переменной
-        elif token[1] == 'if':
-            return parse_if_statement(tokens, pos)  # условный оператор
-        elif token[1] == 'while':
-            return parse_while_statement(tokens, pos)  # цикл while
-        elif token[1] == 'for':
-            return parse_for_statement(tokens, pos)  # цикл for
-        elif token[1] == 'return':
-            return parse_return_statement(tokens, pos)  # return
-        elif token[1] == 'break':
-            pos, _ = eat(tokens, pos, 'KEYWORD', 'break')
-            pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-            return pos, {"type": "BreakStatement"}
-        elif token[1] == 'continue':
-            pos, _ = eat(tokens, pos, 'KEYWORD', 'continue')
-            pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-            return pos, {"type": "ContinueStatement"}
-    elif token[0] == 'IDENTIFIER':
-        return parse_assignment_or_function_call(tokens, pos)  # название переменной или функции
-    elif token[0] == 'DELIMITER' and token[1] == '{':
-        return parse_block(tokens, pos)  # внутренний блок чего-либо
-    elif token[0] == 'DELIMITER' and token[1] == ';':
-        pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-        return pos, {"type": "EmptyStatement"}  # конец строки
-    else:
-        pos, expr = parse_assignment_or_expression(tokens, pos)
-        pos, _ = eat(tokens, pos, 'DELIMITER', ';')
-        return pos, {"type": "ExpressionStatement", "expression": expr}  # выражение
 
 def syntaxical_analysis(tokens):
-    ast = {"type": "Program", "body": []}
-    pos = 0
-    while pos < len(tokens):
-        pos, node = parse_statement(tokens, pos)
-        if node:
-            ast["body"].append(node)
-    return ast
+    return Parser(tokens).parse_program()
 
-# ---------------СЕМАНТИЧЕСКИЙ АНАЛИЗАТОР---------------
-class Symbol:
-    def __init__(self, name, symbol_type, scope, line):
-        self.name = name
-        self.type = symbol_type
-        self.scope = scope
-        self.line = line
-        self.initialized = False
 
+# ============ СЕМАНТИЧЕСКИЙ АНАЛИЗАТОР ============
 class SemanticAnalyzer:
+    NUMERIC = {'int', 'float', 'double', 'char'}
+
     def __init__(self):
-        self.symbol_table = []
-        self.current_scope = "global"
+        self.symbols = {}
+        self.scope = "global"
         self.errors = []
         self.warnings = []
         self.current_function = None
-        self.function_return_type = None
+        self.return_type = None
         self.loop_depth = 0
 
-    def add_symbol(self, name, symbol_type, line):
-        for symbol in self.symbol_table:
-            if symbol.name == name and symbol.scope == self.current_scope:
-                self.errors.append(
-                    f"Строка {line}: Ошибка - повторное объявление символа '{name}' в области '{self.current_scope}'")
-                return False
-        symbol = Symbol(name, symbol_type, self.current_scope, line)
-        if symbol_type == 'function':
-            symbol.initialized = True
-        self.symbol_table.append(symbol)
-        return True
+    def add_symbol(self, name, stype):
+        key = (name, self.scope)
+        if key in self.symbols:
+            self.errors.append(f"Повторное объявление '{name}' в '{self.scope}'")
+            return
+        self.symbols[key] = {"type": stype, "initialized": stype == 'function', "scope": self.scope}
 
-    def get_symbol(self, name):
-        for symbol in reversed(self.symbol_table):
-            if symbol.name == name:
-                return symbol
+    def find_symbol(self, name):
+        for (n, s), info in self.symbols.items():
+            if n == name:
+                return info
         return None
 
-    def check_type_compatibility(self, expected_type, actual_type, line):
-        if expected_type == actual_type:
+    def infer_type(self, expr):
+        if not expr:
+            return "void"
+        t = expr['type']
+        if t == 'Constant':
+            v = expr['value']
+            if v in ('true', 'false'): return 'bool'
+            if v == 'endl': return 'void'
+            if v.startswith('"'): return 'string'
+            if v.startswith("'"): return 'char'
+            if '.' in v: return 'float'
+            if v.isdigit(): return 'int'
+            return 'unknown'
+        if t == 'Identifier':
+            sym = self.find_symbol(expr['name'])
+            if not sym:
+                self.errors.append(f"Необъявленный идентификатор '{expr['name']}'")
+                return 'unknown'
+            return sym['type']
+        if t == 'BinaryOperation':
+            lt = self.infer_type(expr['left'])
+            rt = self.infer_type(expr['right'])
+            if expr['operator'] in ('<', '>', '<=', '>=', '==', '!='):
+                return 'bool'
+            if 'float' in (lt, rt) or 'double' in (lt, rt):
+                return 'float'
+            return 'int'
+        if t in ('LogicalAnd', 'LogicalOr'):
+            self.infer_type(expr['left'])
+            self.infer_type(expr['right'])
+            return 'bool'
+        if t == 'UnaryOperation':
+            return self.infer_type(expr['operand'])
+        if t == 'AssignmentExpression':
+            return self.infer_type(expr['left'])
+        if t == 'FunctionCall':
+            if not self.find_symbol(expr['name']):
+                self.errors.append(f"Вызов необъявленной функции '{expr['name']}'")
+            for arg in expr['arguments']:
+                self.infer_type(arg)
+            return 'int'
+        return 'unknown'
+
+    def check_types(self, expected, actual):
+        if expected == actual:
             return True
-        numeric_types = ['int', 'float', 'double', 'char']
-        if expected_type in numeric_types and actual_type in numeric_types:
-            self.warnings.append(
-                f"Строка {line}: Предупреждение - возможная потеря точности при преобразовании '{actual_type}' в '{expected_type}'")
+        if expected in self.NUMERIC and actual in self.NUMERIC:
+            self.warnings.append(f"Возможна потеря точности: {actual} -> {expected}")
             return True
         return False
 
-    def analyze_expression(self, expr):
-        if not expr:
-            return "void"
-        if expr['type'] == 'Constant':
-            value = expr['value']
-            if value.isdigit():
-                return "int"
-            elif '.' in value:
-                return "float"
-            elif value.startswith('"'):
-                return "string"
-            elif value.startswith("'"):
-                return "char"
-            return "unknown"
-        elif expr['type'] == 'Identifier':
-            symbol = self.get_symbol(expr['name'])
-            if not symbol:
-                self.errors.append(
-                    f"Строка {expr.get('line', '?')}: Ошибка - необъявленный идентификатор '{expr['name']}'")
-                return "unknown"
-            return symbol.type
-        elif expr['type'] == 'BinaryOperation':
-            left_type = self.analyze_expression(expr['left'])
-            right_type = self.analyze_expression(expr['right'])
-            if expr['operator'] in ['=', '+=', '-=', '*=', '/=']:
-                if expr['operator'] == '=':
-                    return left_type
-                return left_type
-            elif expr['operator'] in ['+', '-', '*', '/', '%']:
-                if left_type in ['int', 'float', 'double'] and right_type in ['int', 'float', 'double']:
-                    if 'float' in [left_type, right_type] or 'double' in [left_type, right_type]:
-                        return "float"
-                    return "int"
-            elif expr['operator'] in ['<', '>', '<=', '>=', '==', '!=']:
-                return "bool"
-            elif expr['operator'] in ['&&', '||']:
-                return "bool"
-            self.errors.append(
-                f"Строка {expr.get('line', '?')}: Ошибка - несовместимые типы для оператора '{expr['operator']}'")
-            return "unknown"
-        elif expr['type'] == 'UnaryOperation':
-            operand_type = self.analyze_expression(expr['operand'])
-            if expr['operator'] in ['++', '--']:
-                if operand_type in ['int', 'float', 'double', 'char']:
-                    return operand_type
-            return operand_type
-        elif expr['type'] == 'FunctionCall':
-            func_symbol = self.get_symbol(expr['name'])
-            if not func_symbol:
-                self.errors.append(
-                    f"Строка {expr.get('line', '?')}: Ошибка - вызов необъявленной функции '{expr['name']}'")
-            return "int"
-        return "unknown"
-
-    def analyze_statement(self, stmt):
-        if not stmt:
+    def analyze(self, node):
+        if not node:
             return
-        if stmt['type'] == 'VariableDeclaration':
-            for decl in stmt['declarations']:
-                var_type = stmt['var_type']
-                var_name = decl['name']
-                self.add_symbol(var_name, var_type, stmt.get('line', 0))
-                if decl['init']:
-                    init_type = self.analyze_expression(decl['init'])
-                    if not self.check_type_compatibility(var_type, init_type, stmt.get('line', 0)):
-                        self.errors.append(
-                            f"Строка {stmt.get('line', 0)}: Ошибка - несовместимые типы при инициализации '{var_name}' ({var_type} vs {init_type})")
-                    symbol = self.get_symbol(var_name)
-                    if symbol:
-                        symbol.initialized = True
-        elif stmt['type'] == 'Assignment':
-            symbol = self.get_symbol(stmt['left'])
-            if not symbol:
-                self.errors.append(
-                    f"Строка {stmt.get('line', 0)}: Ошибка - присвоение необъявленной переменной '{stmt['left']}'")
-            else:
-                right_type = self.analyze_expression(stmt['right'])
-                if not self.check_type_compatibility(symbol.type, right_type, stmt.get('line', 0)):
-                    self.errors.append(
-                        f"Строка {stmt.get('line', 0)}: Ошибка - несовместимые типы при присвоении '{stmt['left']}'")
-                symbol.initialized = True
-        elif stmt['type'] == 'IfStatement':
-            cond_type = self.analyze_expression(stmt['condition'])
-            if cond_type not in ['int', 'float', 'double', 'bool']:
-                self.errors.append(
-                    f"Строка {stmt.get('line', 0)}: Ошибка - условие if должно иметь логический или числовой тип")
-            if stmt['consequent']:
-                old_scope = self.current_scope
-                self.current_scope = f"{self.current_scope}_if"
-                self.analyze_statement(stmt['consequent'])
-                self.current_scope = old_scope
-            if stmt['alternate']:
-                old_scope = self.current_scope
-                self.current_scope = f"{self.current_scope}_else"
-                self.analyze_statement(stmt['alternate'])
-                self.current_scope = old_scope
-        elif stmt['type'] == 'WhileStatement':
-            cond_type = self.analyze_expression(stmt['condition'])
-            if cond_type not in ['int', 'float', 'double', 'bool']:
-                self.errors.append(
-                    f"Строка {stmt.get('line', 0)}: Ошибка - условие while должно иметь логический или числовой тип")
-            self.loop_depth += 1
-            if stmt['body']:
-                old_scope = self.current_scope
-                self.current_scope = f"{self.current_scope}_while"
-                self.analyze_statement(stmt['body'])
-                self.current_scope = old_scope
-            self.loop_depth -= 1
-        elif stmt['type'] == 'ForStatement':
-            if stmt['init']:
-                self.analyze_statement(stmt['init'])
-            if stmt['condition']:
-                cond_type = self.analyze_expression(stmt['condition'])
-                if cond_type not in ['int', 'float', 'double', 'bool']:
-                    self.errors.append(
-                        f"Строка {stmt.get('line', 0)}: Ошибка - условие for должно иметь логический или числовой тип")
-            if stmt['increment']:
-                self.analyze_expression(stmt['increment'])
-            self.loop_depth += 1
-            if stmt['body']:
-                old_scope = self.current_scope
-                self.current_scope = f"{self.current_scope}_for"
-                self.analyze_statement(stmt['body'])
-                self.current_scope = old_scope
-            self.loop_depth -= 1
-        elif stmt['type'] == 'ReturnStatement':
-            if not self.current_function:
-                self.errors.append(f"Строка {stmt.get('line', 0)}: Ошибка - return вне функции")
-                return
-            if stmt['value']:
-                return_type = self.analyze_expression(stmt['value'])
-                if not self.check_type_compatibility(self.function_return_type, return_type, stmt.get('line', 0)):
-                    self.errors.append(
-                        f"Строка {stmt.get('line', 0)}: Ошибка - возвращаемый тип функции {self.current_function} должен быть {self.function_return_type}, получен {return_type}")
-            elif self.function_return_type != 'void':
-                self.errors.append(
-                    f"Строка {stmt.get('line', 0)}: Ошибка - функция {self.current_function} должна возвращать {self.function_return_type}")
-        elif stmt['type'] == 'BreakStatement':
-            if self.loop_depth == 0:
-                self.errors.append(f"Строка {stmt.get('line', 0)}: Ошибка - break вне цикла")
-        elif stmt['type'] == 'ContinueStatement':
-            if self.loop_depth == 0:
-                self.errors.append(f"Строка {stmt.get('line', 0)}: Ошибка - continue вне цикла")
-        elif stmt['type'] == 'BlockStatement':
-            old_scope = self.current_scope
-            self.current_scope = f"{self.current_scope}_block"
-            for statement in stmt['body']:
-                self.analyze_statement(statement)
-            self.current_scope = old_scope
-        elif stmt['type'] == 'FunctionDefinition':
-            self.add_symbol(stmt['name'], 'function', stmt.get('line', 0))
-            old_function = self.current_function
-            old_return_type = self.function_return_type
-            old_scope = self.current_scope
-            self.current_function = stmt['name']
-            self.function_return_type = stmt['return_type']
-            self.current_scope = f"function_{stmt['name']}"
-            for param in stmt['parameters']:
-                self.add_symbol(param['name'], param['type'], stmt.get('line', 0))
-                param_symbol = self.get_symbol(param['name'])
-                if param_symbol:
-                    param_symbol.initialized = True
-            self.analyze_statement(stmt['body'])
-            self.current_function = old_function
-            self.function_return_type = old_return_type
-            self.current_scope = old_scope
-        elif stmt['type'] == 'ExpressionStatement':
-            self.analyze_expression(stmt['expression'])
+        t = node['type']
 
-    def analyze(self, ast):
-        # Функция анализа программы
-        for stmt in ast['body']:
-            self.analyze_statement(stmt)
-        for symbol in self.symbol_table:
-            # Пропускаем функции при проверке инициализации
-            if not symbol.initialized and symbol.scope == 'global' and symbol.type != 'function':
-                self.warnings.append(
-                    f"Строка {symbol.line}: Предупреждение - глобальная переменная '{symbol.name}' не инициализирована")
-            # Проверка для локальных переменных
-            elif not symbol.initialized and symbol.scope != 'global' and symbol.type not in ['function', 'void']:
-                self.warnings.append(
-                    f"Строка {symbol.line}: Предупреждение - переменная '{symbol.name}' объявлена, но не инициализирована")
+        if t == 'Program':
+            for s in node['body']:
+                self.analyze(s)
+            for (name, _), info in self.symbols.items():
+                if not info['initialized'] and info['type'] != 'function':
+                    self.warnings.append(f"Переменная '{name}' не инициализирована")
+
+        elif t == 'VariableDeclaration':
+            for d in node['declarations']:
+                self.add_symbol(d['name'], node['var_type'])
+                if d['init']:
+                    it = self.infer_type(d['init'])
+                    self.check_types(node['var_type'], it)
+                    sym = self.find_symbol(d['name'])
+                    if sym: sym['initialized'] = True
+
+        elif t == 'FunctionDefinition':
+            self.add_symbol(node['name'], 'function')
+            old_scope, old_fn, old_ret = self.scope, self.current_function, self.return_type
+            self.scope = f"function_{node['name']}"
+            self.current_function = node['name']
+            self.return_type = node['return_type']
+            for p in node['parameters']:
+                self.add_symbol(p['name'], p['type'])
+                sym = self.find_symbol(p['name'])
+                if sym: sym['initialized'] = True
+            self.analyze(node['body'])
+            self.scope, self.current_function, self.return_type = old_scope, old_fn, old_ret
+
+        elif t == 'BlockStatement':
+            for s in node['body']:
+                self.analyze(s)
+
+        elif t == 'IfStatement':
+            self.infer_type(node['condition'])
+            self.analyze(node['consequent'])
+            self.analyze(node['alternate'])
+
+        elif t in ('WhileStatement', 'ForStatement'):
+            if t == 'ForStatement' and node['init']:
+                if isinstance(node['init'], dict) and node['init'].get('type') == 'VariableDeclaration':
+                    self.analyze(node['init'])
+                else:
+                    self.infer_type(node['init'])
+            if node.get('condition'):
+                self.infer_type(node['condition'])
+            if t == 'ForStatement' and node.get('increment'):
+                self.infer_type(node['increment'])
+            self.loop_depth += 1
+            self.analyze(node['body'])
+            self.loop_depth -= 1
+
+        elif t == 'ReturnStatement':
+            if not self.current_function:
+                self.errors.append("return вне функции")
+            elif node['value']:
+                rt = self.infer_type(node['value'])
+                self.check_types(self.return_type, rt)
+
+        elif t in ('BreakStatement', 'ContinueStatement'):
+            if self.loop_depth == 0:
+                self.errors.append(f"{t} вне цикла")
+
+        elif t == 'ExpressionStatement':
+            self.infer_type(node['expression'])
+
+        elif t == 'CoutStatement':
+            for expr in node['expressions']:
+                self.infer_type(expr)
+
+        elif t == 'CinStatement':
+            for var in node['variables']:
+                sym = self.find_symbol(var)
+                if not sym:
+                    self.errors.append(f"Использование необъявленной переменной '{var}' в cin")
+                else:
+                    # Потоковый ввод cin инициализирует переменную
+                    sym['initialized'] = True
+
+    def run(self, ast):
+        self.analyze(ast)
         return self.errors, self.warnings
 
-    def print_symbol_table(self):
-        print("-" * 80)
-        print(f"{'Имя':<20} {'Тип':<15} {'Область видимости':<30} {'Инициализирована':<15}")
-        print("-" * 80)
-        for symbol in self.symbol_table:
-            if symbol.type == 'function':
-                init_status = "N/A"
-            else:
-                init_status = str(symbol.initialized)
-            print(f"{symbol.name:<20} {symbol.type:<15} {symbol.scope:<30} {init_status:<15}")
-        print("-" * 80)
-        print(f"Всего символов: {len(self.symbol_table)}")
 
-# ---------------ГЕНЕРАТОР C++ КОДА---------------
-class CppCodeGenerator:
+# ============ ГЕНЕРАТОР PYTHON КОДА ============
+class PythonCodeGenerator:
+    CONST_MAP = {'true': 'True', 'false': 'False', 'nullptr': 'None'}
+
     def __init__(self):
-        self.output = []
-        self.indent_level = 0
-        self.temp_var_counter = 0
+        self.lines = []
+        self.level = 0
 
     def indent(self):
-        return "    " * self.indent_level
+        return "    " * self.level
 
-    def generate_temp_var(self):
-        self.temp_var_counter += 1
-        return f"__temp_{self.temp_var_counter}"
-
-    def generate_expression(self, expr):
-        if expr['type'] == 'Constant':
-            return expr['value']
-        elif expr['type'] == 'Identifier':
-            return expr['name']
-        elif expr['type'] == 'BinaryOperation':
-            left = self.generate_expression(expr['left'])
-            right = self.generate_expression(expr['right'])
-            return f"({left} {expr['operator']} {right})"
-        elif expr['type'] == 'UnaryOperation':
-            operand = self.generate_expression(expr['operand'])
-            return f"({expr['operator']}{operand})"
-        elif expr['type'] == 'AssignmentExpression':
-            left = self.generate_expression(expr['left'])
-            right = self.generate_expression(expr['right'])
-            return f"({left} = {right})"
-        elif expr['type'] == 'FunctionCall':
-            args = ', '.join([self.generate_expression(arg) for arg in expr['arguments']])
-            return f"{expr['name']}({args})"
-        elif expr['type'] == 'LogicalAnd':
-            left = self.generate_expression(expr['left'])
-            right = self.generate_expression(expr['right'])
-            return f"({left} && {right})"
-        elif expr['type'] == 'LogicalOr':
-            left = self.generate_expression(expr['left'])
-            right = self.generate_expression(expr['right'])
-            return f"({left} || {right})"
+    def expr(self, e):
+        if not e:
+            return ""
+        t = e['type']
+        if t == 'Constant':
+            return self.CONST_MAP.get(e['value'], e['value'])
+        if t == 'Identifier':
+            return e['name']
+        if t == 'BinaryOperation':
+            return f"({self.expr(e['left'])} {e['operator']} {self.expr(e['right'])})"
+        if t == 'LogicalAnd':
+            return f"({self.expr(e['left'])} and {self.expr(e['right'])})"
+        if t == 'LogicalOr':
+            return f"({self.expr(e['left'])} or {self.expr(e['right'])})"
+        if t == 'UnaryOperation':
+            op = e['operator']
+            operand = self.expr(e['operand'])
+            if op == '!':   return f"(not {operand})"
+            if op == '++':  return f"({operand} + 1)"
+            if op == '--':  return f"({operand} - 1)"
+            return f"({op}{operand})"
+        if t == 'AssignmentExpression':
+            return f"{self.expr(e['left'])} {e.get('operator', '=')} {self.expr(e['right'])}"
+        if t == 'FunctionCall':
+            args = ', '.join(self.expr(a) for a in e['arguments'])
+            name = 'print' if e['name'] == 'printf' else e['name']
+            return f"{name}({args})"
         return ""
 
-    def generate_statement(self, stmt):
-        if stmt['type'] == 'VariableDeclaration':
-            for decl in stmt['declarations']:
-                init = ""
-                if decl['init']:
-                    init = f" = {self.generate_expression(decl['init'])}"
-                self.output.append(f"{self.indent()}{stmt['var_type']} {decl['name']}{init};")
-        elif stmt['type'] == 'Assignment':
-            right = self.generate_expression(stmt['right'])
-            self.output.append(f"{self.indent()}{stmt['left']} = {right};")
-        elif stmt['type'] == 'IfStatement':
-            condition = self.generate_expression(stmt['condition'])
-            self.output.append(f"{self.indent()}if ({condition})")
-            self.indent_level += 1
-            self.generate_statement(stmt['consequent'])
-            self.indent_level -= 1
-            if stmt['alternate']:
-                if stmt['alternate']['type'] == 'BlockStatement':
-                    self.output.append(f"{self.indent()}else")
-                    self.indent_level += 1
-                    self.generate_statement(stmt['alternate'])
-                    self.indent_level -= 1
+    def emit(self, line):
+        self.lines.append(f"{self.indent()}{line}")
+
+    def stmt(self, s):
+        if not s:
+            return
+        t = s['type']
+
+        if t == 'VariableDeclaration':
+            for d in s['declarations']:
+                value = self.expr(d['init']) if d['init'] else 'None'
+                self.emit(f"{d['name']} = {value}")
+
+        elif t == 'ExpressionStatement':
+            self.emit(self.expr(s['expression']))
+
+        elif t == 'IfStatement':
+            self.emit(f"if {self.expr(s['condition'])}:")
+            self.level += 1
+            self.stmt(s['consequent'])
+            self.level -= 1
+            if s['alternate']:
+                self.emit("else:")
+                self.level += 1
+                self.stmt(s['alternate'])
+                self.level -= 1
+
+        elif t == 'WhileStatement':
+            self.emit(f"while {self.expr(s['condition'])}:")
+            self.level += 1
+            self.stmt(s['body'])
+            self.level -= 1
+
+        elif t == 'ForStatement':
+            if s['init']:
+                self.stmt(s['init']) if s['init'].get('type') == 'VariableDeclaration' \
+                    else self.emit(self.expr(s['init']))
+            cond = self.expr(s['condition']) if s['condition'] else "True"
+            self.emit(f"while {cond}:")
+            self.level += 1
+            self.stmt(s['body'])
+            if s['increment']:
+                self.emit(self.expr(s['increment']))
+            self.level -= 1
+
+        elif t == 'ReturnStatement':
+            self.emit(f"return {self.expr(s['value'])}" if s['value'] else "return")
+
+        elif t == 'BreakStatement':
+            self.emit("break")
+        elif t == 'ContinueStatement':
+            self.emit("continue")
+
+        elif t == 'BlockStatement':
+            for st in s['body']:
+                self.stmt(st)
+
+        elif t == 'FunctionDefinition':
+            params = ', '.join(p['name'] for p in s['parameters'])
+            self.emit(f"def {s['name']}({params}):")
+            self.level += 1
+            self.stmt(s['body'])
+            self.level -= 1
+            self.lines.append("")
+
+        elif t == 'CoutStatement':
+            # Обработка cout << a << b << endl;
+            args = []
+            has_endl = False
+            for e in s['expressions']:
+                if e['type'] == 'Constant' and e['value'] == 'endl':
+                    has_endl = True
                 else:
-                    self.output.append(f"{self.indent()}else")
-                    self.indent_level += 1
-                    self.generate_statement(stmt['alternate'])
-                    self.indent_level -= 1
-        elif stmt['type'] == 'WhileStatement':
-            condition = self.generate_expression(stmt['condition'])
-            self.output.append(f"{self.indent()}while ({condition})")
-            self.indent_level += 1
-            self.generate_statement(stmt['body'])
-            self.indent_level -= 1
-        elif stmt['type'] == 'ForStatement':
-            init = ""
-            condition = ""
-            increment = ""
-            if stmt['init']:
-                if isinstance(stmt['init'], dict):
-                    if stmt['init']['type'] == 'Assignment':
-                        init = f"{stmt['init']['left']} = {self.generate_expression(stmt['init']['right'])}"
-                    elif stmt['init']['type'] == 'VariableDeclaration':
-                        init = f"{stmt['init']['var_type']} {stmt['init']['declarations'][0]['name']}"
-                        if stmt['init']['declarations'][0]['init']:
-                            init += f" = {self.generate_expression(stmt['init']['declarations'][0]['init'])}"
-            if stmt['condition']:
-                condition = self.generate_expression(stmt['condition'])
-            if stmt['increment']:
-                increment = self.generate_expression(stmt['increment'])
-            self.output.append(f"{self.indent()}for ({init}; {condition}; {increment})")
-            self.indent_level += 1
-            self.generate_statement(stmt['body'])
-            self.indent_level -= 1
-        elif stmt['type'] == 'ReturnStatement':
-            if stmt['value']:
-                value = self.generate_expression(stmt['value'])
-                self.output.append(f"{self.indent()}return {value};")
+                    args.append(self.expr(e))
+
+            args_str = ', '.join(args)
+            if has_endl:
+                # cout << a << endl; -> print(a)
+                if args:
+                    self.emit(f"print({args_str})")
+                else:
+                    self.emit("print()")
             else:
-                self.output.append(f"{self.indent()}return;")
-        elif stmt['type'] == 'BreakStatement':
-            self.output.append(f"{self.indent()}break;")
-        elif stmt['type'] == 'ContinueStatement':
-            self.output.append(f"{self.indent()}continue;")
-        elif stmt['type'] == 'BlockStatement':
-            self.output.append(f"{self.indent()}{{")
-            self.indent_level += 1
-            for statement in stmt['body']:
-                self.generate_statement(statement)
-            self.indent_level -= 1
-            self.output.append(f"{self.indent()}}}")
-        elif stmt['type'] == 'FunctionDefinition':
-            params = ', '.join([f"{p['type']} {p['name']}" for p in stmt['parameters']])
-            self.output.append(f"{stmt['return_type']} {stmt['name']}({params})")
-            self.indent_level += 1
-            self.generate_statement(stmt['body'])
-            self.indent_level -= 1
-            self.output.append("")
-        elif stmt['type'] == 'ExpressionStatement':
-            expr = self.generate_expression(stmt['expression'])
-            self.output.append(f"{self.indent()}{expr};")
-        elif stmt['type'] == 'EmptyStatement':
-            self.output.append(f"{self.indent()};")
-        elif stmt['type'] == 'FunctionCall':
-            args = ', '.join([self.generate_expression(arg) for arg in stmt['arguments']])
-            self.output.append(f"{self.indent()}{stmt['name']}({args});")
+                # cout << a; -> print(a, end='')
+                self.emit(f"print({args_str})")
+
+        elif t == 'CinStatement':
+            # cin >> a >> b; -> a = input(); b = input();
+            for var in s['variables']:
+                self.emit(f"{var} = input()")
 
     def generate(self, ast):
-        # Главная функция генерации кода
-        self.output = []
-        self.indent_level = 0
-        # Добавляем заголовочные файлы и using namespace
-        self.output.append("#include <iostream>")
-        self.output.append("")
-        # Генерируем код для всех узлов AST
-        for stmt in ast['body']:
-            self.generate_statement(stmt)
-            if stmt['type'] != 'FunctionDefinition':
-                self.output.append("")
-        return '\n'.join(self.output)
+        for s in ast['body']:
+            self.stmt(s)
+        return '\n'.join(self.lines)
 
-def print_ast(ast, indent=0):
-    if isinstance(ast, dict):
-        print("  " * indent + f"{ast.get('type', 'Node')}:")
-        for key, value in ast.items():
-            if key == 'type':
-                continue
-            print("  " * (indent + 1) + f"{key}:")
-            if isinstance(value, list):
-                for item in value:
-                    print_ast(item, indent + 2)
-            else:
-                print_ast(value, indent + 2)
-    elif isinstance(ast, list):
-        for item in ast:
-            print_ast(item, indent)
-    else:
-        print("  " * indent + str(ast))
 
-def main():
-    with open('code.cpp', 'r', encoding='utf-8') as f:
-        code = f.read()
-    print("=" * 80)
-    print("ЛЕКСИЧЕСКИЙ АНАЛИЗ")
-    print("=" * 80)
+def translate_code(code, label_output):
     try:
-        code_tokens = lexical_analysis(code)
-        print("-" * 60)
-        print(f"{'Тип':<20} {'Значение':<20} {'Номер строки'}")
-        print("-" * 60)
-        for ttype, value, line in code_tokens:
-            print(f"{ttype:<20} {value:<20} {line}")
-        print("-" * 60)
-        print(f"Всего токенов: {len(code_tokens)}")
+        tokens = lexical_analysis(code)
     except SyntaxError as e:
-        print(f"Ошибка лексики: {e}")
-        return
-
-    print("\n" + "=" * 80)
-    print("СИНТАКСИЧЕСКИЙ АНАЛИЗ")
-    print("=" * 80)
+        label_output['text'] += f"Лексическая ошибка: {e}\n"
+        return 0
     try:
-        code_ast = syntaxical_analysis(code_tokens)
-        print("\nАбстрактное синтаксическое дерево:")
-        print_ast(code_ast)
+        ast = syntaxical_analysis(tokens)
     except SyntaxError as e:
-        print(f"Ошибка синтаксиса: {e}")
-        return
+        label_output['text'] += f"Синтаксическая ошибка: {e}\n"
+        return 0
 
-    print("\n" + "=" * 80)
-    print("СЕМАНТИЧЕСКИЙ АНАЛИЗ")
-    print("=" * 80)
-    semantic_analyzer = SemanticAnalyzer()
-    errors, warnings = semantic_analyzer.analyze(code_ast)
-    print("Таблица символов:")
-    semantic_analyzer.print_symbol_table()
-    if errors:
-        print("Ошибки:")
-        for error in errors:
-            print(f"  {error}")
-    if warnings:
-        print("Предупреждения:")
-        for warning in warnings:
-            print(f"  {warning}")
-    if not errors and not warnings:
-        print("Семантический анализ завершен успешно. Ошибок и предупреждений не обнаружено.")
-    elif not errors:
-        print("Семантический анализ завершен с предупреждениями.")
-    else:
-        print(f"Семантический анализ завершен с ошибками.")
+    sem = SemanticAnalyzer()
+    errors, warnings = sem.run(ast)
+    for e in errors: label_output['text'] += f"Семантическая ошибка: {e}\n"
+    for w in warnings: label_output['text'] += f"Семантическое предупреждение: {w}\n"
 
-    print("\n" + "=" * 80)
-    print("ГЕНЕРАЦИЯ C++ КОДА")
-    print("=" * 80)
     if not errors:
-        try:
-            generator = CppCodeGenerator()
-            generated_code = generator.generate(code_ast)
-            print("Сгенерированный C++ код:")
-            print(generated_code)
-            with open('generated_code.cpp', 'w', encoding='utf-8') as f:
-                f.write(generated_code)
-            print("Код сохранен в файл 'generated_code.cpp'")
-        except Exception as e:
-            print(f"Ошибка при генерации кода: {e}")
-    else:
-        print("Генерация кода пропущена из-за наличия семантических ошибок.")
+        gen = PythonCodeGenerator()
+        code_py = gen.generate(ast)
+        return code_py
+
+# ============ MAIN ============
+def main():
+    window = tk.Tk()
+    window.title("Транслятор C++ в Python")
+    window.resizable(width=False, height=False)
+    window.configure(bg="#f0f0f0")
+
+    mono_font = font.Font(family="Consolas", size=10)
+    ui_font = font.Font(family="Segoe UI", size=10)
+
+    codes_frame = tk.Frame(window, bg="#f0f0f0")
+
+    left_frame = tk.Frame(codes_frame, bg="#f0f0f0")
+    left_frame.pack(side=tk.LEFT, padx=15, pady=15)
+
+    tk.Label(left_frame, text="C++ код", bg="#f0f0f0", fg="#333333",
+             font=ui_font, anchor="w").pack(fill=tk.X, pady=(0, 5))
+
+    box_code_cpp = tk.Text(
+        master=left_frame,
+        width=50, height=20,
+        font=mono_font,
+        bg="#ffffff",
+        fg="#1e1e1e",
+        insertbackground="#0078d7",
+        selectbackground="#cce4f7",
+        relief="flat",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground="#d0d0d0",
+        highlightcolor="#0078d7",
+        padx=8, pady=8,
+        wrap=tk.NONE,
+        undo=True,
+    )
+    box_code_cpp.pack(side=tk.LEFT)
+
+    right_frame = tk.Frame(codes_frame, bg="#f0f0f0")
+    right_frame.pack(side=tk.LEFT, padx=15, pady=15)
+
+    tk.Label(right_frame, text="Python код", bg="#f0f0f0", fg="#333333",
+             font=ui_font, anchor="w").pack(fill=tk.X, pady=(0, 5))
+
+    box_code_py = tk.Text(
+        master=right_frame,
+        width=50, height=20,
+        font=mono_font,
+        foreground="#1e1e1e",
+        background="#fafafa",
+        insertbackground="#0078d7",
+        selectbackground="#cce4f7",
+        relief="flat",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground="#d0d0d0",
+        highlightcolor="#0078d7",
+        padx=8, pady=8,
+        wrap=tk.NONE,
+        state='disabled',
+    )
+    box_code_py.pack(side=tk.LEFT)
+
+    codes_frame.pack()
+
+    def on_enter(e):
+        button.config(bg="#006cbd")
+
+    def on_leave(e):
+        button.config(bg="#0078d7")
+
+    button = tk.Button(
+        text="Транслировать",
+        width=20, height=2,
+        font=ui_font,
+        bg="#0078d7",
+        fg="white",
+        activebackground="#006cbd",
+        activeforeground="white",
+        relief="flat",
+        borderwidth=0,
+        cursor="hand2",
+        command=lambda: handle_button_click(),
+    )
+    button.pack(pady=(5, 10))
+    button.bind("<Enter>", on_enter)
+    button.bind("<Leave>", on_leave)
+
+    output_frame = tk.Frame(window, bg="#f0f0f0")
+    output_frame.pack(fill=tk.X, padx=15, pady=(0, 15))
+
+    tk.Label(output_frame, text="Вывод", bg="#f0f0f0", fg="#333333",
+             font=ui_font, anchor="w").pack(fill=tk.X, pady=(0, 5))
+
+    label_output = tk.Label(
+        output_frame,
+        text="",
+        foreground="#d4d4d4",
+        background="#1e1e1e",
+        width=50, height=5,
+        anchor=tk.NW,
+        justify=tk.LEFT,
+        font=mono_font,
+        padx=10, pady=8,
+        relief="flat",
+    )
+    label_output.pack(fill=tk.X)
+
+    def handle_button_click():
+        box_code_py.config(state="normal")
+        box_code_py.delete("1.0", tk.END)
+        box_code_py.config(state="disabled")
+        label_output['text'] = ""
+        code = box_code_cpp.get("1.0", tk.END)
+        code_py = translate_code(code, label_output)
+        if code_py != 0 and code_py is not None:
+            box_code_py.config(state="normal")
+            box_code_py.insert("end", code_py)
+            box_code_py.config(state="disabled")
+
+    window.mainloop()
 
 if __name__ == "__main__":
     main()
